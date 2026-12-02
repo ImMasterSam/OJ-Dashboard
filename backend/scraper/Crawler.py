@@ -50,6 +50,19 @@ class Submission:
                 pass
 
 
+def _create_chrome_driver(factory, *args, **kwargs):
+    """Initialize a Chrome WebDriver instance, preserving the original error on failure."""
+    try:
+        return factory(*args, **kwargs)
+    except Exception as e:
+        msg = f"Unable to start Chrome WebDriver: {type(e).__name__}: {e}"
+        print(f"CRITICAL ERROR: {msg}")
+        logging.critical(msg)
+        if isinstance(e, WebDriverException):
+            raise
+        raise WebDriverException(msg) from e
+
+
 class OnlineJudgeFetcher(ABC):
     def __init__(self, config: Dict[str, Any]):
         self.config = config
@@ -139,12 +152,7 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
         # chrome_options.add_argument("--headless")
 
         # 啟動 Webdriver
-        try:
-            browser = webdriver.Chrome(options=chrome_options)
-        except:
-            print("CRITICAL ERROR: Unable to find Chrome Driver !!!")
-            logging.critical('Unable to find Chrome Driver !!!')
-            raise WebDriverException
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
 
         # 進入登入頁面
         browser.get("https://zerojudge.tw/Login")
@@ -370,12 +378,7 @@ class TOJFetcher(OnlineJudgeFetcher):
         chrome_options.add_argument("--headless")
 
         # 啟動 Webdriver
-        try:
-            browser = webdriver.Chrome(options=chrome_options)
-        except:
-            print("'CRITICAL ERROR: Unable to find Chrome Driver !!!'")
-            logging.critical('Unable to find Chrome Driver !!!')
-            raise WebDriverException
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
 
         result_d = {
             "state-text-1": "AC",
@@ -573,12 +576,7 @@ class CSESFetcher(OnlineJudgeFetcher):
         chrome_options.add_argument("--headless")
 
         # 啟動 Webdriver
-        try:
-            browser = webdriver.Chrome(options=chrome_options)
-        except:
-            print("CRITICAL ERROR: Unable to find Chrome Driver !!!")
-            logging.critical('Unable to find Chrome Driver !!!')
-            raise WebDriverException
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
 
         BASE_URL = 'https://cses.fi'
         lang_d = {"C++ (C++11)": "C++",
@@ -743,12 +741,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
             chrome_options.add_argument('--no-sandbox')
             chrome_options.add_argument('--disable-dev-shm-usage')
 
-            try:
-                browser = uc.Chrome(options=chrome_options, version_main=147)
-            except Exception as e:
-                print(f"CRITICAL ERROR: Unable to find Chrome Driver !!! {e}")
-                logging.critical(f'Unable to find Chrome Driver !!! {e}')
-                raise WebDriverException
+            browser = _create_chrome_driver(uc.Chrome, options=chrome_options, version_main=147)
 
             browser.get(f"{BASE_URL}/accounts/login/")
             sleep(3) # 等待頁面載入
