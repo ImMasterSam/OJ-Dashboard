@@ -1,10 +1,11 @@
-from re import sub
+import re
 import datetime
 from time import time as gettime, sleep
 import json
 from random import randint, uniform
 import os
 import logging
+import subprocess
 import urllib.parse
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from selenium.webdriver.chrome.service import Service
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.selenium_manager import SeleniumManager
 import pickle
 
 from autokattis import Kattis as KAT
@@ -61,6 +63,43 @@ def _create_chrome_driver(factory, *args, **kwargs):
         if isinstance(e, WebDriverException):
             raise
         raise WebDriverException(msg) from e
+
+
+def _resolve_chrome_binary(uc_module) -> tuple[Optional[str], Optional[int]]:
+    """Find an installed Chrome binary or fall back to Selenium Manager's cached Chrome."""
+    browser_path = uc_module.find_chrome_executable()
+    if not browser_path:
+        browser_path = SeleniumManager().binary_paths(["--browser", "chrome"]).get("browser_path")
+
+    version_main = None
+    if browser_path and os.name != "nt":
+        try:
+            res = subprocess.run(
+                [browser_path, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            match = re.search(r"(\d+)\.\d+\.\d+\.\d+", res.stdout)
+            if match:
+                version_main = int(match.group(1))
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return browser_path, version_main
+
+
+def _create_uc_chrome_driver(uc_module, options):
+    """Launch undetected_chromedriver using system Chrome or Selenium Manager's cached Chrome."""
+    def _factory():
+        browser_path, version_main = _resolve_chrome_binary(uc_module)
+        return uc_module.Chrome(
+            options=options,
+            browser_executable_path=browser_path,
+            version_main=version_main,
+        )
+
+    return _create_chrome_driver(_factory)
 
 
 class OnlineJudgeFetcher(ABC):
@@ -741,7 +780,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
             chrome_options.add_argument('--no-sandbox')
             chrome_options.add_argument('--disable-dev-shm-usage')
 
-            browser = _create_chrome_driver(uc.Chrome, options=chrome_options, version_main=147)
+            browser = _create_uc_chrome_driver(uc, chrome_options)
 
             browser.get(f"{BASE_URL}/accounts/login/")
             sleep(3) # 等待頁面載入
