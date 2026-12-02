@@ -158,11 +158,11 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
         browser.get("https://zerojudge.tw/Login")
 
         # 自動使用預設資料進入登入頁面
-        username = browser.find_element(By.XPATH,'/html/body/div[3]/div/div/div/div[2]/form/div[1]/div/input')
-        password = browser.find_element(By.XPATH,'/html/body/div[3]/div/div/div/div[2]/form/div[2]/div/input')
+        username = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@placeholder="請輸入帳號"]')
+        password = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@type="password"]')
         username.send_keys(self.config['Username'])
         password.send_keys(self.config['Password'])
-        loginButton = browser.find_element(By.XPATH,'/html/body/div[3]/div/div/div/div[2]/form/button[1]')
+        loginButton = browser.find_element(By.XPATH, '//div[@id="login-app"]//button[normalize-space()="登入"]')
         
         print("=========================================================")
         print("若遇到 Zerojudge 的 reCAPTCHA 驗證，請手動在彈出的瀏覽器中完成。")
