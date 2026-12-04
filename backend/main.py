@@ -1,13 +1,13 @@
-import schedule
-from time import sleep
-from sys import exit
-import os
-import sys
 import logging
 import logging.handlers
+import os
+import sys
+from sys import exit
+from time import sleep
 
-from scraper.getSubmissions import getSubs
+import schedule
 from scraper.getCode import getCode
+from scraper.getSubmissions import getSubs
 from services.upload_to_supabase import sync_all_to_supabase
 
 STARTUP_DELAY = 0           # (Seconds)

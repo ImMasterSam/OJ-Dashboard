@@ -1,8 +1,15 @@
-from scraper import Crawler
 import logging
 from random import uniform
 from time import sleep
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, MofNCompleteColumn
+
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+)
+from scraper import Crawler
 
 
 def getCode():

@@ -10,7 +10,7 @@ browser.get("https://toj.tfcis.org/oj/proset/?off=0")
 
 offset = 0
 
-d = dict()
+d = {}
 
 while True:
 
@@ -37,4 +37,8 @@ while True:
     offset += 40
 
 browser.close()
-json.dump(d, open("data/Json/Proset.json", "w+"))
+try:
+    with open("data/Json/Proset.json", "w+") as file:
+        json.dump(d, file)
+except FileNotFoundError:
+    print("File not found")

@@ -1,29 +1,27 @@
-import re
 import datetime
-from time import time as gettime, sleep
+import hashlib
 import json
-from random import randint, uniform
-import os
 import logging
+import os
+import pickle
+import re
 import subprocess
 import urllib.parse
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Dict, Any, Optional
+from random import randint, uniform
+from time import sleep
+from time import time as gettime
 
 import requests
-from bs4 import BeautifulSoup
-import hashlib
-
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
-from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.selenium_manager import SeleniumManager
-import pickle
-
 from autokattis import Kattis as KAT
+from bs4 import BeautifulSoup
+from selenium import webdriver
+from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.selenium_manager import SeleniumManager
 
 
 @dataclass
@@ -65,7 +63,7 @@ def _create_chrome_driver(factory, *args, **kwargs):
         raise WebDriverException(msg) from e
 
 
-def _resolve_chrome_binary(uc_module) -> tuple[Optional[str], Optional[int]]:
+def _resolve_chrome_binary(uc_module) -> tuple[str | None, int | None]:
     """Find an installed Chrome binary or fall back to Selenium Manager's cached Chrome."""
     browser_path = uc_module.find_chrome_executable()
     if not browser_path:
@@ -103,11 +101,11 @@ def _create_uc_chrome_driver(uc_module, options):
 
 
 class OnlineJudgeFetcher(ABC):
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: dict[str]):
         self.config = config
 
     @abstractmethod
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         pass
 
     @property
@@ -115,7 +113,7 @@ class OnlineJudgeFetcher(ABC):
         """是否支援抓取 submission 的程式碼。子類別若支援，請 override 為 True。"""
         return False
 
-    def fetch_code(self, submission_id: int) -> Optional[str]:
+    def fetch_code(self, submission_id: int) -> str | None:
         """抓取指定 submission 的程式碼。子類別若支援，請 override 此方法。"""
         return None
 
@@ -249,14 +247,14 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
 
         return session
 
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         session = self._get_authenticated_session()
 
         encoded_account = urllib.parse.quote(self.config['Username'])
         page = 1
         url = f'https://zerojudge.tw/Submissions.api?account={encoded_account}&page={page}'
 
-        raw_data = list()
+        raw_data = []
         lang_d = {"CPP":"C++", "PYTHON": "Python", "JAVA": "Java", "C": "C"}
 
         while True:
@@ -302,7 +300,7 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
     def supports_code_fetch(self) -> bool:
         return True
 
-    def fetch_code(self, submission_id: int) -> Optional[str]:
+    def fetch_code(self, submission_id: int) -> str | None:
         """
         透過 Zerojudge 的 Solution.json API 抓取指定 submission 的程式碼。
         需要登入後的 session 才能存取。
@@ -330,7 +328,7 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
 
 
 class UVaFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 從 API 讀取資料
         subs_url = f"https://uhunt.onlinejudge.org/api/subs-user/{self.config['UserId']}"
         subs_res = requests.get(subs_url)
@@ -351,7 +349,7 @@ class UVaFetcher(OnlineJudgeFetcher):
 
         # 資料處理
         subs_list = sub_js['subs']
-        raw_data = list()
+        raw_data = []
         lang_d = {1:"ANSI", 2:"Java", 3:"C++", 4:"Pascal", 5:"C++"}
         result_d = {30:"CE", 40:"RE", 50:"TLE", 60:"MLE", 70:"WA", 80:"WA", 90:"AC"}
 
@@ -377,11 +375,11 @@ class UVaFetcher(OnlineJudgeFetcher):
 
 
 class KattisFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         #從 autokattis 引入資料
         kt = KAT(self.config['UserId'], self.config['Password'])
 
-        raw_data = list()
+        raw_data = []
 
         for i in kt.stats():
 
@@ -408,7 +406,7 @@ class KattisFetcher(OnlineJudgeFetcher):
 
 
 class TOJFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 爬蟲瀏覽器參數設定
         chrome_options = Options()
         # chrome_options.add_argument('--disable-gpu')  # 禁用 GPU 加速
@@ -437,7 +435,7 @@ class TOJFetcher(OnlineJudgeFetcher):
             "state-text-102": "WA",
             "state-text-103": "WA",
         }
-        raw_data = list()
+        raw_data = []
 
         pageoff = 0
         pagestep = 20
@@ -493,7 +491,7 @@ class TOJFetcher(OnlineJudgeFetcher):
 
 
 class AtCoderFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 從 API 讀取資料
         subs_url = f"https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions?user={self.config['Username']}&from_second=0"
         subs_res = requests.get(subs_url)
@@ -507,7 +505,7 @@ class AtCoderFetcher(OnlineJudgeFetcher):
         sub_js = json.loads(subs_res.text)
         pb_js = json.loads(pb_res.text)
 
-        raw_data = list()
+        raw_data = []
 
         # 讀取各 submission 資料
         for sub in sub_js:
@@ -536,7 +534,7 @@ class AtCoderFetcher(OnlineJudgeFetcher):
 
 
 class CodeForcesFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # CoderForces 專屬 Key & Secret
         KEY = self.config['Key']
         SECRET = self.config['Secret']
@@ -574,7 +572,7 @@ class CodeForcesFetcher(OnlineJudgeFetcher):
                     "CHALLENGED" : "WA",
                     "PARTIAL" : "WA"}
 
-        raw_data = list()
+        raw_data = []
 
         # 讀取各 submission 資料
         for sub in sub_js['result']:
@@ -605,7 +603,7 @@ class CodeForcesFetcher(OnlineJudgeFetcher):
         return raw_data
 
 class CSESFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 爬蟲瀏覽器參數設定
         chrome_options = Options()
         # chrome_options.add_argument('--disable-gpu')  # 禁用 GPU 加速
@@ -659,7 +657,7 @@ class CSESFetcher(OnlineJudgeFetcher):
         pickle.dump(cookies, open("data/cses_cookies.pkl", "wb"))
         browser.close()  # 關閉瀏覽器
 
-        raw_data = list()
+        raw_data = []
 
         loggin_session = requests.Session()
         for cookie in cookies:
@@ -825,7 +823,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
 
         return loggin_session
 
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         BASE_URL = 'https://leetcode.com'
         lang_d = {
             "cpp": "C++",
@@ -908,7 +906,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
         loggin_session = self._get_authenticated_session()
 
         # 3. 正式抓取 GraphQL 資料
-        raw_data = list()
+        raw_data = []
 
         # 抓取問題列表
         skip = 0
@@ -1006,7 +1004,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
     def supports_code_fetch(self) -> bool:
         return True
 
-    def fetch_code(self, submission_id: int) -> Optional[str]:
+    def fetch_code(self, submission_id: int) -> str | None:
         loggin_session = self._get_authenticated_session()
         BASE_URL = 'https://leetcode.com'
 

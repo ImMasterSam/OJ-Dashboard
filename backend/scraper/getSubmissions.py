@@ -1,10 +1,10 @@
-from scraper import Crawler
 import concurrent.futures
-import os
 import logging
+import os
+
 from rich.progress import Progress, SpinnerColumn, TextColumn
-import json
-from dataclasses import asdict
+from scraper import Crawler
+
 
 def get_fallback_data(oj_name: str) -> list[Crawler.Submission]:
     """
