@@ -4,24 +4,27 @@ import json
 import logging
 import os
 import pickle
-import re
-import subprocess
 import urllib.parse
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from random import randint, uniform
-from time import sleep
+from time import monotonic, sleep
 from time import time as gettime
 
 import requests
 from autokattis import Kattis as KAT
 from bs4 import BeautifulSoup
+from scraper.chrome_profile import (
+    ChromeProfileNotReadyError,
+    create_uc_chrome_driver,
+    get_chrome_profile,
+    open_profile_browser,
+)
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
-from selenium.webdriver.common.selenium_manager import SeleniumManager
 
 
 @dataclass
@@ -63,43 +66,6 @@ def _create_chrome_driver(factory, *args, **kwargs):
         raise WebDriverException(msg) from e
 
 
-def _resolve_chrome_binary(uc_module) -> tuple[str | None, int | None]:
-    """Find an installed Chrome binary or fall back to Selenium Manager's cached Chrome."""
-    browser_path = uc_module.find_chrome_executable()
-    if not browser_path:
-        browser_path = SeleniumManager().binary_paths(["--browser", "chrome"]).get("browser_path")
-
-    version_main = None
-    if browser_path and os.name != "nt":
-        try:
-            res = subprocess.run(
-                [browser_path, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            match = re.search(r"(\d+)\.\d+\.\d+\.\d+", res.stdout)
-            if match:
-                version_main = int(match.group(1))
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-    return browser_path, version_main
-
-
-def _create_uc_chrome_driver(uc_module, options):
-    """Launch undetected_chromedriver using system Chrome or Selenium Manager's cached Chrome."""
-    def _factory():
-        browser_path, version_main = _resolve_chrome_binary(uc_module)
-        return uc_module.Chrome(
-            options=options,
-            browser_executable_path=browser_path,
-            version_main=version_main,
-        )
-
-    return _create_chrome_driver(_factory)
-
-
 class OnlineJudgeFetcher(ABC):
     def __init__(self, config: dict[str]):
         self.config = config
@@ -120,14 +86,23 @@ class OnlineJudgeFetcher(ABC):
 
 class ZerojudgeFetcher(OnlineJudgeFetcher):
 
-    _cached_session: requests.Session = None
+    COOKIE_PATH = "data/zj_cookies.pkl"
+    _AUTH_PENDING_PATHS = (
+        "/login",
+        "/insertgoogleuser",
+        "/callbackinsertgoogleuser",
+        "/googlelogin",
+        "/callbackgooglelogin",
+    )
+
+    _cached_session: requests.Session | None = None
 
     def _get_authenticated_session(self, force_login: bool = False) -> requests.Session:
         """
         取得已認證的 requests.Session。策略：
         1. 回傳已快取的 instance session（若有且未要求強制重新登入）
         2. 嘗試從磁碟載入已儲存的 cookie 並驗證是否仍有效
-        3. 都失敗才做完整的 Selenium 登入
+        3. 都失敗才透過 Chrome Profile（或帳密 fallback）重新登入
         """
         # 1. 使用已快取的 session
         if not force_login and self._cached_session is not None:
@@ -140,36 +115,50 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
                 self._cached_session = session
                 return session
 
-        # 3. 執行完整的 Selenium 登入
+        # 3. 執行完整的瀏覽器登入
         session = self._selenium_login()
         self._cached_session = session
         return session
 
+    @staticmethod
+    def _build_session(cookies: list[dict]) -> requests.Session:
+        session = requests.Session()
+        for cookie in cookies:
+            session.cookies.set(cookie["name"], cookie["value"])
+        return session
+
+    def _verify_session(self, session: requests.Session) -> bool:
+        """用輕量 API 請求驗證 Zerojudge session 是否有效。"""
+        encoded_account = urllib.parse.quote(self.config["Username"])
+        test_url = f"https://zerojudge.tw/Submissions.api?account={encoded_account}&page=1"
+        res = session.get(test_url)
+        if res.status_code != 200:
+            return False
+        try:
+            data = res.json()
+            return data.get("data", {}).get("solutions") is not None
+        except Exception:
+            return False
+
+    def _save_cookies(self, cookies: list[dict]) -> None:
+        cookie_dir = os.path.dirname(self.COOKIE_PATH)
+        if cookie_dir:
+            os.makedirs(cookie_dir, exist_ok=True)
+        with open(self.COOKIE_PATH, "wb") as f:
+            pickle.dump(cookies, f)
+
     def _try_load_saved_cookies(self) -> requests.Session | None:
         """嘗試從磁碟載入已儲存的 cookie，並驗證是否仍有效。"""
-        cookie_path = "data/zj_cookies.pkl"
-        if not os.path.exists(cookie_path):
+        if not os.path.exists(self.COOKIE_PATH):
             return None
 
         try:
-            cookies = pickle.load(open(cookie_path, "rb"))
-            session = requests.Session()
-            for cookie in cookies:
-                session.cookies.set(cookie['name'], cookie['value'])
-
-            # 用一個輕量請求驗證 cookie 是否仍有效
-            encoded_account = urllib.parse.quote(self.config['Username'])
-            test_url = f'https://zerojudge.tw/Submissions.api?account={encoded_account}&page=1'
-            res = session.get(test_url)
-
-            if res.status_code == 200:
-                try:
-                    data = res.json()
-                    if data.get("data", {}).get("solutions") is not None:
-                        logging.info("Zerojudge: 使用已儲存的 cookie 驗證成功。")
-                        return session
-                except Exception:
-                    pass
+            with open(self.COOKIE_PATH, "rb") as f:
+                cookies = pickle.load(f)
+            session = self._build_session(cookies)
+            if self._verify_session(session):
+                logging.info("Zerojudge: 使用已儲存的 cookie 驗證成功。")
+                return session
 
             logging.info("Zerojudge: 已儲存的 cookie 已過期，需要重新登入。")
             return None
@@ -179,73 +168,211 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
             return None
 
     def _selenium_login(self) -> requests.Session:
-        """使用 Selenium 登入 Zerojudge，取得 cookie 後建立已認證的 requests.Session。"""
-        # 爬蟲瀏覽器參數設定
-        chrome_options = Options()
-        # chrome_options.add_argument('--disable-gpu')  # 禁用 GPU 加速
-        # chrome_options.add_argument('--user-data-dir=C:/Users/USER/AppData/Local/Google/Chrome/User Data') # 使用 Chrome 的使用者資料
-        chrome_options.add_argument('--no-sandbox')
-        chrome_options.add_argument('--disable-dev-shm-usage')
-        # chrome_options.add_argument("--headless")
+        """
+        優先透過已登入的 Chrome Profile 進行 Google 登入；
+        若 Profile 尚未初始化且設定檔留有 Password，則退回既有帳密登入。
+        """
+        try:
+            profile_dir = get_chrome_profile(auto_setup=False)
+        except ChromeProfileNotReadyError:
+            if self.config.get("Password"):
+                logging.info("Zerojudge: Chrome Profile 尚未初始化，退回帳密登入。")
+                return self._password_login()
+            logging.info("Zerojudge: Chrome Profile 尚未初始化且未設定 Password，啟動引導登入。")
+            profile_dir = get_chrome_profile(auto_setup=True)
 
-        # 啟動 Webdriver
-        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
+        return self._google_profile_login(profile_dir)
 
-        # 進入登入頁面
-        browser.get("https://zerojudge.tw/Login")
+    @classmethod
+    def _is_zerojudge_authenticated_url(cls, url: str) -> bool:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.netloc.lower()
+        path = parsed.path.lower()
+        if not (host == "zerojudge.tw" or host.endswith(".zerojudge.tw")):
+            return False
+        return not any(path.startswith(prefix) for prefix in cls._AUTH_PENDING_PATHS)
 
-        # 自動使用預設資料進入登入頁面
-        username = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@placeholder="請輸入帳號"]')
-        password = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@type="password"]')
-        username.send_keys(self.config['Username'])
-        password.send_keys(self.config['Password'])
-        loginButton = browser.find_element(By.XPATH, '//div[@id="login-app"]//button[normalize-space()="登入"]')
-        
-        print("=========================================================")
-        print("若遇到 Zerojudge 的 reCAPTCHA 驗證，請手動在彈出的瀏覽器中完成。")
-        print("程式將會等待您完成驗證並登入後自動繼續 (最多等待 2 分鐘)...")
-        print("=========================================================")
-        
-        sleep(1)
-        loginButton.click()
+    @staticmethod
+    def _needs_manual_google_interaction(browser, current_url: str) -> bool:
+        """在 Headless 模式下偵測是否遇到需手動輸入帳密或 2FA 的 Google 頁面。"""
+        lower_url = current_url.lower()
+        manual_markers = (
+            "/challenge/",
+            "/signin/rejected",
+            "/signin/v2/identifier",
+            "/v3/signin/identifier",
+        )
+        if any(marker in lower_url for marker in manual_markers):
+            return True
 
-        # 可以用 Chrome 的資料直接用 Google 登入 (現在暫時不需要)
-        # Google = browser.find_element(By.XPATH,'/html[1]/body[1]/div[4]/div[2]/div[2]/a[1]')
-        # Google.click()
+        for selector in ('input[type="password"]', 'input[type="email"]'):
+            try:
+                elements = browser.find_elements(By.CSS_SELECTOR, selector)
+                if any(el.is_displayed() for el in elements):
+                    return True
+            except Exception:
+                continue
+        return False
 
-        # 等待頁面跳轉 (離開 Login 頁面) 或逾時
-        timeout = 120
-        elapsed = 0
-        while "Login" in browser.current_url:
-            sleep(2)
-            elapsed += 2
-            if elapsed >= timeout:
-                try:
-                    error_message = browser.find_element(By.XPATH, '/html/body/div[3]/div/div/div/div[2]/form/div[1]').text
-                except Exception:
-                    error_message = "無法登入且未取得錯誤訊息"
-                
-                error_msg = f"登入 Zerojudge 逾時 (超過 2 分鐘)，最後狀態: {error_message}"
-                print(f"ERROR: {error_msg}")
-                logging.error(error_msg)
-                browser.quit()
-                raise TimeoutError(error_msg)
+    @staticmethod
+    def _click_first_google_account(browser) -> bool:
+        """在 Google 帳號選擇頁自動點選唯一/第一個已登入帳號。"""
+        for attr in ("data-identifier", "data-email"):
+            try:
+                elements = browser.find_elements(By.CSS_SELECTOR, f"[{attr}]")
+                for el in elements:
+                    if el.get_attribute(attr) and el.is_displayed():
+                        el.click()
+                        return True
+            except Exception:
+                continue
+        return False
 
-        # 進入使用者解題統計頁面（確保 cookie 完整）
+    def _trigger_zerojudge_google_login(self, browser) -> None:
+        """從 Zerojudge 登入頁點擊「用 Google 登入」，失敗時直接導向 /InsertGoogleUser。"""
+        try:
+            google_btn = browser.find_element(
+                By.XPATH, '//div[@id="login-app"]//a[contains(@href, "InsertGoogleUser")]'
+            )
+            google_btn.click()
+            return
+        except Exception:
+            pass
+        browser.get("https://zerojudge.tw/InsertGoogleUser")
+
+    def _attempt_google_login(
+        self,
+        browser,
+        *,
+        headless: bool,
+        timeout: int,
+    ) -> requests.Session | None:
+        """在已掛載 Chrome Profile 的瀏覽器中嘗試完成 Zerojudge Google 登入並回傳驗證後的 Session。"""
         browser.get("https://zerojudge.tw/UserStatistic")
-        sleep(3)
+        sleep(2)
 
-        # 保存 cookie 並關閉瀏覽器
-        cookies = browser.get_cookies()
-        pickle.dump(cookies, open("data/zj_cookies.pkl", "wb"))
-        browser.close()
+        # 1. 若 Profile 內 Zerojudge 本身仍為登入狀態，直接擷取 Cookie 驗證
+        if self._is_zerojudge_authenticated_url(browser.current_url):
+            cookies = browser.get_cookies()
+            session = self._build_session(cookies)
+            if self._verify_session(session):
+                self._save_cookies(cookies)
+                return session
 
-        # 建立已認證的 requests.Session
-        session = requests.Session()
-        for cookie in cookies:
-            session.cookies.set(cookie['name'], cookie['value'])
+        # 2. 觸發 Google OAuth 登入
+        self._trigger_zerojudge_google_login(browser)
 
-        return session
+        # 3. 輪詢等待 Google OAuth 跳轉回 Zerojudge
+        deadline = monotonic() + timeout
+        account_clicked = False
+
+        while monotonic() < deadline:
+            current_url = browser.current_url
+
+            if self._is_zerojudge_authenticated_url(current_url):
+                if "/userstatistic" not in current_url.lower():
+                    browser.get("https://zerojudge.tw/UserStatistic")
+                    sleep(2)
+                if self._is_zerojudge_authenticated_url(browser.current_url):
+                    cookies = browser.get_cookies()
+                    session = self._build_session(cookies)
+                    if self._verify_session(session):
+                        self._save_cookies(cookies)
+                        return session
+
+            if "accounts.google.com" in current_url.lower():
+                if headless and self._needs_manual_google_interaction(browser, current_url):
+                    logging.info("Zerojudge: Headless 遇到需手動操作的 Google 驗證頁，立即切換為可見視窗。")
+                    return None
+                if not account_clicked and self._click_first_google_account(browser):
+                    account_clicked = True
+                    sleep(2)
+                    continue
+
+            sleep(1)
+
+        return None
+
+    def _google_profile_login(self, profile_dir: Path) -> requests.Session:
+        """先以 Headless 靜默嘗試 Google 登入，失敗或逾時再改開可見視窗讓使用者手動完成。"""
+        logging.info("Zerojudge: 嘗試以 Headless Chrome Profile 靜默登入...")
+        try:
+            with open_profile_browser(profile_dir, headless=True) as browser:
+                session = self._attempt_google_login(browser, headless=True, timeout=20)
+                if session is not None:
+                    logging.info("Zerojudge: Headless Chrome Profile 自動登入成功。")
+                    return session
+        except Exception as e:
+            logging.warning(f"Zerojudge: Headless Chrome Profile 登入失敗，將改開可見視窗重試: {e}")
+
+        logging.info("Zerojudge: 開啟可見 Chrome 視窗進行 Google 登入...")
+        print("=========================================================")
+        print("Headless 靜默登入未完成，已改開可見瀏覽器視窗。")
+        print("若遇到 Google 帳號選擇、授權或 2FA，請在視窗中手動完成。")
+        print("程式將會等待您完成登入後自動繼續 (最多等待 2 分鐘)...")
+        print("=========================================================")
+
+        with open_profile_browser(profile_dir, headless=False) as browser:
+            session = self._attempt_google_login(browser, headless=False, timeout=120)
+            if session is not None:
+                logging.info("Zerojudge: 可見視窗 Chrome Profile 登入成功。")
+                return session
+
+        error_msg = "透過 Chrome Profile 登入 Zerojudge 逾時 (超過 2 分鐘)"
+        print(f"ERROR: {error_msg}")
+        logging.error(error_msg)
+        raise TimeoutError(error_msg)
+
+    def _password_login(self) -> requests.Session:
+        """舊版帳密登入流程（當 Chrome Profile 尚未初始化且有設定 Password 時作為 fallback）。"""
+        chrome_options = Options()
+        chrome_options.add_argument("--no-sandbox")
+        chrome_options.add_argument("--disable-dev-shm-usage")
+
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
+        try:
+            browser.get("https://zerojudge.tw/Login")
+
+            username = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@placeholder="請輸入帳號"]')
+            password = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@type="password"]')
+            username.send_keys(self.config["Username"])
+            password.send_keys(self.config["Password"])
+            login_button = browser.find_element(By.XPATH, '//div[@id="login-app"]//button[normalize-space()="登入"]')
+
+            print("=========================================================")
+            print("若遇到 Zerojudge 的 reCAPTCHA 驗證，請手動在彈出的瀏覽器中完成。")
+            print("程式將會等待您完成驗證並登入後自動繼續 (最多等待 2 分鐘)...")
+            print("=========================================================")
+
+            sleep(1)
+            login_button.click()
+
+            timeout = 120
+            elapsed = 0
+            while "Login" in browser.current_url:
+                sleep(2)
+                elapsed += 2
+                if elapsed >= timeout:
+                    try:
+                        error_message = browser.find_element(
+                            By.XPATH, "/html/body/div[3]/div/div/div/div[2]/form/div[1]"
+                        ).text
+                    except Exception:
+                        error_message = "無法登入且未取得錯誤訊息"
+
+                    error_msg = f"登入 Zerojudge 逾時 (超過 2 分鐘)，最後狀態: {error_message}"
+                    print(f"ERROR: {error_msg}")
+                    logging.error(error_msg)
+                    raise TimeoutError(error_msg)
+
+            browser.get("https://zerojudge.tw/UserStatistic")
+            sleep(3)
+
+            cookies = browser.get_cookies()
+            self._save_cookies(cookies)
+            return self._build_session(cookies)
+        finally:
+            browser.quit()
 
     def fetch(self) -> list[Submission]:
         session = self._get_authenticated_session()
@@ -778,7 +905,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
             chrome_options.add_argument('--no-sandbox')
             chrome_options.add_argument('--disable-dev-shm-usage')
 
-            browser = _create_uc_chrome_driver(uc, chrome_options)
+            browser = create_uc_chrome_driver(options=chrome_options, uc_module=uc)
 
             browser.get(f"{BASE_URL}/accounts/login/")
             sleep(3) # 等待頁面載入

@@ -13,6 +13,7 @@ test.*
 
 backend/core/settings.json
 backend/data/Json/Subs_data.json
+backend/data/chrome_profile/
 backend/logs/
 /venv/
 
