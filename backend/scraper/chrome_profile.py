@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, sleep
 
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import NoSuchWindowException, WebDriverException
+from selenium.webdriver.common.by import By
 from selenium.webdriver.common.selenium_manager import SeleniumManager
 
 DEFAULT_PROFILE_DIR = Path(__file__).resolve().parent.parent / "data" / "chrome_profile"
@@ -43,6 +44,7 @@ def resolve_chrome_binary(uc_module=None) -> tuple[str | None, int | None]:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                check=False,
             )
             match = re.search(r"(\d+)\.\d+\.\d+\.\d+", res.stdout)
             if match:
@@ -148,7 +150,7 @@ def setup_chrome_profile(
         )
 
     marker_data = {
-        "initialized_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "initialized_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "profile_dir": str(path),
     }
     (path / PROFILE_READY_MARKER).write_text(
@@ -253,6 +255,79 @@ def open_profile_browser(
             except Exception as e:
                 logging.warning(f"Error closing Chrome profile browser: {e}")
             _wait_for_profile_release(resolved_dir, pid=pid)
+
+
+def needs_manual_google_interaction(browser, current_url: str) -> bool:
+    """Detect Google pages that require manual credentials or 2FA (so headless can abort early)."""
+    lower_url = current_url.lower()
+    manual_markers = (
+        "/challenge/",
+        "/signin/rejected",
+        "/signin/v2/identifier",
+        "/v3/signin/identifier",
+    )
+    if any(marker in lower_url for marker in manual_markers):
+        return True
+
+    for selector in ('input[type="password"]', 'input[type="email"]'):
+        try:
+            elements = browser.find_elements(By.CSS_SELECTOR, selector)
+            if any(el.is_displayed() for el in elements):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def click_first_google_account(browser) -> bool:
+    """Click the first visible signed-in Google account on the OAuth account chooser."""
+    for attr in ("data-identifier", "data-email"):
+        try:
+            elements = browser.find_elements(By.CSS_SELECTOR, f"[{attr}]")
+            for el in elements:
+                if el.get_attribute(attr) and el.is_displayed():
+                    el.click()
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def restore_main_window(browser, main_window: str) -> str:
+    """Ensure focus returns to an open main window after an OAuth popup closes or finishes."""
+    handles = browser.window_handles
+    if main_window in handles:
+        try:
+            if browser.current_window_handle != main_window:
+                browser.switch_to.window(main_window)
+        except NoSuchWindowException:
+            browser.switch_to.window(main_window)
+        return main_window
+    if handles:
+        browser.switch_to.window(handles[0])
+        return handles[0]
+    return main_window
+
+
+def switch_to_google_oauth_window(browser, main_window: str) -> str | None:
+    """
+    Find and focus a window currently on accounts.google.com (supports both popups and same-tab).
+    Returns that window's URL if found; otherwise restores main_window and returns None.
+    """
+    handles = list(browser.window_handles)
+    ordered = [h for h in handles if h != main_window] + ([main_window] if main_window in handles else [])
+
+    for handle in ordered:
+        try:
+            browser.switch_to.window(handle)
+            url = browser.current_url
+            if "accounts.google.com" in url.lower():
+                return url
+        except NoSuchWindowException:
+            continue
+
+    restore_main_window(browser, main_window)
+    return None
 
 
 def _main(argv: list[str] | None = None) -> int:
