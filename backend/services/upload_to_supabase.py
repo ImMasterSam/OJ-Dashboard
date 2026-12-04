@@ -1,8 +1,7 @@
 import json
-from typing import List
-from datetime import datetime
-from supabase import create_client, Client
-from scraper.Crawler import Submission
+
+from supabase import Client, create_client
+
 
 def load_supabase_config() -> dict:
     """從 settings.json 讀取 Supabase 設定"""

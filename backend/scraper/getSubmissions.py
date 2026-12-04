@@ -3,10 +3,21 @@ import logging
 import os
 
 from rich.progress import Progress, SpinnerColumn, TextColumn
-from scraper import Crawler
+from scraper.crawlers import (
+    AtCoderFetcher,
+    CodeForcesFetcher,
+    CSESFetcher,
+    KattisFetcher,
+    LeetCodeFetcher,
+    OnlineJudgeFetcher,
+    Submission,
+    TOJFetcher,
+    UVaFetcher,
+    ZerojudgeFetcher,
+)
 
 
-def get_fallback_data(oj_name: str) -> list[Crawler.Submission]:
+def get_fallback_data(oj_name: str) -> list[Submission]:
     """
     從舊有的 JSON 檔案 (Subs_data.json) 中讀取特定 OJ 的歷史資料。
     如果檔案不存在或讀取失敗，則回傳空的 list，作為爬蟲失敗時的備用方案。
@@ -20,7 +31,7 @@ def get_fallback_data(oj_name: str) -> list[Crawler.Submission]:
         logging.error(f"Failed to load fallback data for {oj_name}: {e}")
         return []
 
-def fetch_oj(fetcher: Crawler.OnlineJudgeFetcher, oj_name: str, progress: Progress, task_id) -> list[Crawler.Submission]:
+def fetch_oj(fetcher: OnlineJudgeFetcher, oj_name: str, progress: Progress, task_id) -> list[Submission]:
     """
     執行單一 OJ 的爬蟲函式，並更新終端機的進度條狀態。
     若爬蟲過程發生錯誤，則攔截錯誤並呼叫 get_fallback_data() 嘗試載入舊資料，避免程式中斷。
@@ -50,14 +61,14 @@ def getSubs():
         return
 
     crawlers = [
-        (Crawler.ZerojudgeFetcher(user_data.get('Zerojudge', {})), "Zerojudge"),
-        (Crawler.UVaFetcher(user_data.get('UVa', {})), "UVa"),
-        (Crawler.KattisFetcher(user_data.get('Kattis', {})), "Kattis"),
-        (Crawler.TOJFetcher(user_data.get('TOJ', {})), "TOJ"),
-        (Crawler.AtCoderFetcher(user_data.get('AtCoder', {})), "AtCoder"),
-        (Crawler.CodeForcesFetcher(user_data.get('CodeForces', {})), "CodeForces"),
-        (Crawler.CSESFetcher(user_data.get('CSES', {})), "CSES"),
-        (Crawler.LeetCodeFetcher(user_data.get('LeetCode', {})), "LeetCode")
+        (ZerojudgeFetcher(user_data.get('Zerojudge', {})), "Zerojudge"),
+        (UVaFetcher(user_data.get('UVa', {})), "UVa"),
+        (KattisFetcher(user_data.get('Kattis', {})), "Kattis"),
+        (TOJFetcher(user_data.get('TOJ', {})), "TOJ"),
+        (AtCoderFetcher(user_data.get('AtCoder', {})), "AtCoder"),
+        (CodeForcesFetcher(user_data.get('CodeForces', {})), "CodeForces"),
+        (CSESFetcher(user_data.get('CSES', {})), "CSES"),
+        (LeetCodeFetcher(user_data.get('LeetCode', {})), "LeetCode")
     ]
 
     all_submissions = []

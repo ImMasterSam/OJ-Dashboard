@@ -9,7 +9,7 @@ from rich.progress import (
     SpinnerColumn,
     TextColumn,
 )
-from scraper import Crawler
+from scraper.crawlers import LeetCodeFetcher, ZerojudgeFetcher
 
 
 def getCode():
@@ -41,13 +41,13 @@ def getCode():
 
     # 建立支援 code fetch 的 fetcher 字典（OJ 名稱 -> fetcher 實例）
     fetcher_map = {
-        "Zerojudge": Crawler.ZerojudgeFetcher(user_data.get('Zerojudge', {})),
-        # "TOJ": Crawler.TOJFetcher(user_data.get('TOJ', {})),
-        # "AtCoder": Crawler.AtCoderFetcher(user_data.get('AtCoder', {})),
-        # "CodeForces": Crawler.CodeForcesFetcher(user_data.get('CodeForces', {})),
-        # "CSES": Crawler.CSESFetcher(user_data.get('CSES', {})),
-        "LeetCode": Crawler.LeetCodeFetcher(user_data.get('LeetCode', {})),
-        # "Kattis": Crawler.KattisFetcher(user_data.get('Kattis', {})),
+        "Zerojudge": ZerojudgeFetcher(user_data.get('Zerojudge', {})),
+        # "TOJ": TOJFetcher(user_data.get('TOJ', {})),
+        # "AtCoder": AtCoderFetcher(user_data.get('AtCoder', {})),
+        # "CodeForces": CodeForcesFetcher(user_data.get('CodeForces', {})),
+        # "CSES": CSESFetcher(user_data.get('CSES', {})),
+        "LeetCode": LeetCodeFetcher(user_data.get('LeetCode', {})),
+        # "Kattis": KattisFetcher(user_data.get('Kattis', {})),
     }
 
     # 過濾出支援 code fetch 的 OJ

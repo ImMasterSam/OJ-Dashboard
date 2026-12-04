@@ -1,9 +1,10 @@
 import json
 import os
-from typing import List
-from scraper.Crawler import Submission
-from supabase import Client
 from dataclasses import asdict
+
+from scraper.crawlers import Submission
+from supabase import Client
+
 
 class SubmissionStore:
     def __init__(self, json_path: str = "data/Json/Subs_data.json"):
@@ -12,7 +13,7 @@ class SubmissionStore:
         # 確保資料夾存在
         os.makedirs(os.path.dirname(self.json_path), exist_ok=True)
 
-    def save(self, submissions: List[Submission]) -> None:
+    def save(self, submissions: list[Submission]) -> None:
         """
         將 submissions 依照時間排序，並儲存為 JSON Lines 格式
         """
@@ -30,7 +31,7 @@ class SubmissionStore:
                 
         print(f"完成資料蒐集 ({len(sorted_subs)} 筆) !")
 
-    def load(self) -> List[Submission]:
+    def load(self) -> list[Submission]:
         """
         從 JSON Lines 檔案讀取 submissions
         """
@@ -42,7 +43,7 @@ class SubmissionStore:
             for line in f:
                 if line.strip():
                     data = json.loads(line)
-                    # 依據 Crawler 的 Submission 欄位建立物件
+                    # 依據 Submission 欄位建立物件
                     sub = Submission(
                         題目名稱=data.get("題目名稱", ""),
                         完成時間=data.get("完成時間", ""),
@@ -55,7 +56,7 @@ class SubmissionStore:
                     submissions.append(sub)
         return submissions
 
-    def sync_to_cloud(self, client: Client, submissions: List[Submission]) -> None:
+    def sync_to_cloud(self, client: Client, submissions: list[Submission]) -> None:
         """
         處理去重邏輯，並將資料 upsert 到 Supabase
         """

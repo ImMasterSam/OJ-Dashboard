@@ -184,6 +184,19 @@ def get_chrome_profile(
     )
 
 
+def create_chrome_driver(factory, *args, **kwargs):
+    """Initialize a Chrome WebDriver instance, preserving the original error on failure."""
+    try:
+        return factory(*args, **kwargs)
+    except Exception as e:
+        msg = f"Unable to start Chrome WebDriver: {type(e).__name__}: {e}"
+        print(f"CRITICAL ERROR: {msg}")
+        logging.critical(msg)
+        if isinstance(e, WebDriverException):
+            raise
+        raise WebDriverException(msg) from e
+
+
 def create_uc_chrome_driver(
     options=None,
     *,
