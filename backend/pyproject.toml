@@ -12,5 +12,7 @@ dependencies = [
     "rich>=15.0.0",
     "schedule>=1.2.2",
     "selenium>=4.46.0",
+    "setuptools>=84.2.1",
     "supabase>=2.31.0",
+    "undetected-chromedriver>=3.5.5",
 ]

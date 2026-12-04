@@ -1,27 +1,27 @@
-from re import sub
 import datetime
-from time import time as gettime, sleep
+import hashlib
 import json
-from random import randint, uniform
-import os
 import logging
+import os
+import pickle
+import re
+import subprocess
 import urllib.parse
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Dict, Any, Optional
+from random import randint, uniform
+from time import sleep
+from time import time as gettime
 
 import requests
-from bs4 import BeautifulSoup
-import hashlib
-
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
-from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-import pickle
-
 from autokattis import Kattis as KAT
+from bs4 import BeautifulSoup
+from selenium import webdriver
+from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.selenium_manager import SeleniumManager
 
 
 @dataclass
@@ -50,12 +50,62 @@ class Submission:
                 pass
 
 
+def _create_chrome_driver(factory, *args, **kwargs):
+    """Initialize a Chrome WebDriver instance, preserving the original error on failure."""
+    try:
+        return factory(*args, **kwargs)
+    except Exception as e:
+        msg = f"Unable to start Chrome WebDriver: {type(e).__name__}: {e}"
+        print(f"CRITICAL ERROR: {msg}")
+        logging.critical(msg)
+        if isinstance(e, WebDriverException):
+            raise
+        raise WebDriverException(msg) from e
+
+
+def _resolve_chrome_binary(uc_module) -> tuple[str | None, int | None]:
+    """Find an installed Chrome binary or fall back to Selenium Manager's cached Chrome."""
+    browser_path = uc_module.find_chrome_executable()
+    if not browser_path:
+        browser_path = SeleniumManager().binary_paths(["--browser", "chrome"]).get("browser_path")
+
+    version_main = None
+    if browser_path and os.name != "nt":
+        try:
+            res = subprocess.run(
+                [browser_path, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            match = re.search(r"(\d+)\.\d+\.\d+\.\d+", res.stdout)
+            if match:
+                version_main = int(match.group(1))
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return browser_path, version_main
+
+
+def _create_uc_chrome_driver(uc_module, options):
+    """Launch undetected_chromedriver using system Chrome or Selenium Manager's cached Chrome."""
+    def _factory():
+        browser_path, version_main = _resolve_chrome_binary(uc_module)
+        return uc_module.Chrome(
+            options=options,
+            browser_executable_path=browser_path,
+            version_main=version_main,
+        )
+
+    return _create_chrome_driver(_factory)
+
+
 class OnlineJudgeFetcher(ABC):
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: dict[str]):
         self.config = config
 
     @abstractmethod
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         pass
 
     @property
@@ -63,7 +113,7 @@ class OnlineJudgeFetcher(ABC):
         """是否支援抓取 submission 的程式碼。子類別若支援，請 override 為 True。"""
         return False
 
-    def fetch_code(self, submission_id: int) -> Optional[str]:
+    def fetch_code(self, submission_id: int) -> str | None:
         """抓取指定 submission 的程式碼。子類別若支援，請 override 此方法。"""
         return None
 
@@ -139,22 +189,17 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
         # chrome_options.add_argument("--headless")
 
         # 啟動 Webdriver
-        try:
-            browser = webdriver.Chrome(options=chrome_options)
-        except:
-            print("CRITICAL ERROR: Unable to find Chrome Driver !!!")
-            logging.critical('Unable to find Chrome Driver !!!')
-            raise WebDriverException
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
 
         # 進入登入頁面
         browser.get("https://zerojudge.tw/Login")
 
         # 自動使用預設資料進入登入頁面
-        username = browser.find_element(By.XPATH,'/html/body/div[3]/div/div/div/div[2]/form/div[1]/div/input')
-        password = browser.find_element(By.XPATH,'/html/body/div[3]/div/div/div/div[2]/form/div[2]/div/input')
+        username = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@placeholder="請輸入帳號"]')
+        password = browser.find_element(By.XPATH, '//div[@id="login-app"]//input[@type="password"]')
         username.send_keys(self.config['Username'])
         password.send_keys(self.config['Password'])
-        loginButton = browser.find_element(By.XPATH,'/html/body/div[3]/div/div/div/div[2]/form/button[1]')
+        loginButton = browser.find_element(By.XPATH, '//div[@id="login-app"]//button[normalize-space()="登入"]')
         
         print("=========================================================")
         print("若遇到 Zerojudge 的 reCAPTCHA 驗證，請手動在彈出的瀏覽器中完成。")
@@ -202,14 +247,14 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
 
         return session
 
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         session = self._get_authenticated_session()
 
         encoded_account = urllib.parse.quote(self.config['Username'])
         page = 1
         url = f'https://zerojudge.tw/Submissions.api?account={encoded_account}&page={page}'
 
-        raw_data = list()
+        raw_data = []
         lang_d = {"CPP":"C++", "PYTHON": "Python", "JAVA": "Java", "C": "C"}
 
         while True:
@@ -255,7 +300,7 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
     def supports_code_fetch(self) -> bool:
         return True
 
-    def fetch_code(self, submission_id: int) -> Optional[str]:
+    def fetch_code(self, submission_id: int) -> str | None:
         """
         透過 Zerojudge 的 Solution.json API 抓取指定 submission 的程式碼。
         需要登入後的 session 才能存取。
@@ -283,7 +328,7 @@ class ZerojudgeFetcher(OnlineJudgeFetcher):
 
 
 class UVaFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 從 API 讀取資料
         subs_url = f"https://uhunt.onlinejudge.org/api/subs-user/{self.config['UserId']}"
         subs_res = requests.get(subs_url)
@@ -304,7 +349,7 @@ class UVaFetcher(OnlineJudgeFetcher):
 
         # 資料處理
         subs_list = sub_js['subs']
-        raw_data = list()
+        raw_data = []
         lang_d = {1:"ANSI", 2:"Java", 3:"C++", 4:"Pascal", 5:"C++"}
         result_d = {30:"CE", 40:"RE", 50:"TLE", 60:"MLE", 70:"WA", 80:"WA", 90:"AC"}
 
@@ -330,11 +375,11 @@ class UVaFetcher(OnlineJudgeFetcher):
 
 
 class KattisFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         #從 autokattis 引入資料
         kt = KAT(self.config['UserId'], self.config['Password'])
 
-        raw_data = list()
+        raw_data = []
 
         for i in kt.stats():
 
@@ -361,7 +406,7 @@ class KattisFetcher(OnlineJudgeFetcher):
 
 
 class TOJFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 爬蟲瀏覽器參數設定
         chrome_options = Options()
         # chrome_options.add_argument('--disable-gpu')  # 禁用 GPU 加速
@@ -370,24 +415,27 @@ class TOJFetcher(OnlineJudgeFetcher):
         chrome_options.add_argument("--headless")
 
         # 啟動 Webdriver
-        try:
-            browser = webdriver.Chrome(options=chrome_options)
-        except:
-            print("'CRITICAL ERROR: Unable to find Chrome Driver !!!'")
-            logging.critical('Unable to find Chrome Driver !!!')
-            raise WebDriverException
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
 
         result_d = {
-            "Accepted":"AC",
-            "Wrong Answer":"WA",
-            "Partial Correct": "WA",
-            "Compile Error":"CE", 
-            "Runtime Error":"RE", 
-            "Time Limit Exceed":"TLE", 
-            "Memory Limit Exceed":"MLE",
-            "Runtime Error (Killed by signal)" : "RE"
+            "state-text-1": "AC",
+            "state-text-2": "WA",
+            "state-text-3": "WA",
+            "state-text-4": "RE",
+            "state-text-5": "RE",
+            "state-text-6": "TLE",
+            "state-text-7": "MLE",
+            "state-text-8": "OLE",
+            "state-text-9": "CE",
+            "state-text-10": "CE",
+            "state-text-11": "CE",
+            "state-text-12": "CE",
+            "state-text-100": "WA",
+            "state-text-101": "WA",
+            "state-text-102": "WA",
+            "state-text-103": "WA",
         }
-        raw_data = list()
+        raw_data = []
 
         pageoff = 0
         pagestep = 20
@@ -419,7 +467,13 @@ class TOJFetcher(OnlineJudgeFetcher):
                 title = proset_d[id]
                 time = tds[-1].text
                 lang = "C++"
-                result = result_d[tds[3].text]
+                
+                state_class = ""
+                for cls in tds[3].get_attribute("class").split():
+                    if cls.startswith("state-text-"):
+                        state_class = cls
+                        break
+                result = result_d.get(state_class, "WA")
 
                 raw_data.append(Submission(
                     題目名稱=title,
@@ -437,7 +491,7 @@ class TOJFetcher(OnlineJudgeFetcher):
 
 
 class AtCoderFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 從 API 讀取資料
         subs_url = f"https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions?user={self.config['Username']}&from_second=0"
         subs_res = requests.get(subs_url)
@@ -451,7 +505,7 @@ class AtCoderFetcher(OnlineJudgeFetcher):
         sub_js = json.loads(subs_res.text)
         pb_js = json.loads(pb_res.text)
 
-        raw_data = list()
+        raw_data = []
 
         # 讀取各 submission 資料
         for sub in sub_js:
@@ -480,7 +534,7 @@ class AtCoderFetcher(OnlineJudgeFetcher):
 
 
 class CodeForcesFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # CoderForces 專屬 Key & Secret
         KEY = self.config['Key']
         SECRET = self.config['Secret']
@@ -518,7 +572,7 @@ class CodeForcesFetcher(OnlineJudgeFetcher):
                     "CHALLENGED" : "WA",
                     "PARTIAL" : "WA"}
 
-        raw_data = list()
+        raw_data = []
 
         # 讀取各 submission 資料
         for sub in sub_js['result']:
@@ -549,7 +603,7 @@ class CodeForcesFetcher(OnlineJudgeFetcher):
         return raw_data
 
 class CSESFetcher(OnlineJudgeFetcher):
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         # 爬蟲瀏覽器參數設定
         chrome_options = Options()
         # chrome_options.add_argument('--disable-gpu')  # 禁用 GPU 加速
@@ -559,12 +613,7 @@ class CSESFetcher(OnlineJudgeFetcher):
         chrome_options.add_argument("--headless")
 
         # 啟動 Webdriver
-        try:
-            browser = webdriver.Chrome(options=chrome_options)
-        except:
-            print("CRITICAL ERROR: Unable to find Chrome Driver !!!")
-            logging.critical('Unable to find Chrome Driver !!!')
-            raise WebDriverException
+        browser = _create_chrome_driver(webdriver.Chrome, options=chrome_options)
 
         BASE_URL = 'https://cses.fi'
         lang_d = {"C++ (C++11)": "C++",
@@ -608,7 +657,7 @@ class CSESFetcher(OnlineJudgeFetcher):
         pickle.dump(cookies, open("data/cses_cookies.pkl", "wb"))
         browser.close()  # 關閉瀏覽器
 
-        raw_data = list()
+        raw_data = []
 
         loggin_session = requests.Session()
         for cookie in cookies:
@@ -729,12 +778,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
             chrome_options.add_argument('--no-sandbox')
             chrome_options.add_argument('--disable-dev-shm-usage')
 
-            try:
-                browser = uc.Chrome(options=chrome_options, version_main=147)
-            except Exception as e:
-                print(f"CRITICAL ERROR: Unable to find Chrome Driver !!! {e}")
-                logging.critical(f'Unable to find Chrome Driver !!! {e}')
-                raise WebDriverException
+            browser = _create_uc_chrome_driver(uc, chrome_options)
 
             browser.get(f"{BASE_URL}/accounts/login/")
             sleep(3) # 等待頁面載入
@@ -779,7 +823,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
 
         return loggin_session
 
-    def fetch(self) -> List[Submission]:
+    def fetch(self) -> list[Submission]:
         BASE_URL = 'https://leetcode.com'
         lang_d = {
             "cpp": "C++",
@@ -862,7 +906,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
         loggin_session = self._get_authenticated_session()
 
         # 3. 正式抓取 GraphQL 資料
-        raw_data = list()
+        raw_data = []
 
         # 抓取問題列表
         skip = 0
@@ -960,7 +1004,7 @@ class LeetCodeFetcher(OnlineJudgeFetcher):
     def supports_code_fetch(self) -> bool:
         return True
 
-    def fetch_code(self, submission_id: int) -> Optional[str]:
+    def fetch_code(self, submission_id: int) -> str | None:
         loggin_session = self._get_authenticated_session()
         BASE_URL = 'https://leetcode.com'
 
