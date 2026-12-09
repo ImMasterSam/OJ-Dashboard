@@ -312,3 +312,75 @@ class CSESFetcher(OnlineJudgeFetcher):
                     logging.error(f"Error occurs on {sub_link}: {e}")
 
         return raw_data
+
+    @property
+    def supports_code_fetch(self) -> bool:
+        return True
+
+    def fetch_code(self, submission_id: int) -> str | None:
+        """
+        從 CSES 提交詳情頁 (https://cses.fi/problemset/result/<id>/) 的
+        class="prettyprint" 區塊抓取指定 submission 的程式碼。
+        """
+        url = f"{self.BASE_URL}/problemset/result/{submission_id}/"
+
+        try:
+            soup = None
+            for attempt in range(2):
+                force_login = attempt > 0
+                session = self._get_authenticated_session(force_login=force_login)
+                res = session.get(url, timeout=self.REQUEST_TIMEOUT)
+
+                if res.status_code in (401, 403):
+                    if attempt == 0:
+                        logging.info(
+                            f"<CSES> Code fetch unauthorized (HTTP {res.status_code}) for submission {submission_id}, retrying login..."
+                        )
+                        continue
+                    logging.error(
+                        f"<CSES> Failed to fetch code for submission {submission_id}: HTTP {res.status_code}"
+                    )
+                    return None
+
+                if res.status_code != 200:
+                    logging.error(
+                        f"<CSES> Failed to fetch code for submission {submission_id}: HTTP {res.status_code}"
+                    )
+                    return None
+
+                page_soup = BeautifulSoup(res.text, "lxml")
+                final_path = urllib.parse.urlparse(res.url).path.lower()
+                if final_path.startswith("/login") or not self._is_authenticated_html(page_soup):
+                    if attempt == 0:
+                        logging.info(
+                            f"<CSES> Session expired while fetching code for submission {submission_id}, retrying login..."
+                        )
+                        continue
+                    logging.error(
+                        f"<CSES> Failed to fetch authenticated code page for submission {submission_id}"
+                    )
+                    return None
+
+                soup = page_soup
+                break
+
+            if soup is None:
+                return None
+
+            code_elem = soup.find(class_="prettyprint")
+            if code_elem is None:
+                logging.warning(
+                    f"<CSES> No code element (class='prettyprint') found for submission {submission_id}"
+                )
+                return None
+
+            code = code_elem.get_text()
+            if not code or not code.strip():
+                logging.warning(f"<CSES> Empty code content for submission {submission_id}")
+                return None
+
+            return code
+
+        except Exception as e:
+            logging.error(f"<CSES> Error fetching code for submission {submission_id}: {e}")
+            return None

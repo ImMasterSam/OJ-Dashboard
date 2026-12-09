@@ -9,7 +9,7 @@ from rich.progress import (
     SpinnerColumn,
     TextColumn,
 )
-from scraper.crawlers import LeetCodeFetcher, ZerojudgeFetcher
+from scraper.crawlers import CSESFetcher, LeetCodeFetcher, ZerojudgeFetcher
 
 
 def getCode():
@@ -45,7 +45,7 @@ def getCode():
         # "TOJ": TOJFetcher(user_data.get('TOJ', {})),
         # "AtCoder": AtCoderFetcher(user_data.get('AtCoder', {})),
         # "CodeForces": CodeForcesFetcher(user_data.get('CodeForces', {})),
-        # "CSES": CSESFetcher(user_data.get('CSES', {})),
+        "CSES": CSESFetcher(user_data.get('CSES', {})),
         "LeetCode": LeetCodeFetcher(user_data.get('LeetCode', {})),
         # "Kattis": KattisFetcher(user_data.get('Kattis', {})),
     }
